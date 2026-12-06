@@ -12,7 +12,7 @@ Maintenance assurée par Claude.
 | `index.html`, `style.css`, `app.js` | L'application (écrans, scan, doublons, photos, import/export) |
 | `config.js` | Adresse Supabase et clé publique (sans droit d'accès par elle-même) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil |
-| `vendor/` | Bibliothèques embarquées : supabase-js 2.119, ZXing 0.21 (lecture des codes-barres), SheetJS 0.18.5 mini (Excel) |
+| `vendor/` | Bibliothèques embarquées : supabase-js 2.119, zxing-wasm 3.1.8 (zxing-cpp, lecture des codes-barres), SheetJS 0.18.5 mini (Excel) |
 | `supabase/functions/recherche/` | Relais serveur de recherche par code-barres (Open Library, BnF, MusicBrainz, UPCitemdb) |
 
 ## Données
