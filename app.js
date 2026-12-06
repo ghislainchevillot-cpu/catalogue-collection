@@ -830,48 +830,172 @@
   }
 
   // ------------------------------------------------------------------
-  // Scanner de codes-barres (ZXing : fonctionne aussi sur iPhone)
+  // Scanner de codes-barres (zxing-cpp en WebAssembly : lit aussi les codes flous ou à la verticale)
+  // Trois moyens : lecture automatique en continu, bouton « Capturer » (image pleine
+  // résolution) et bouton « Photo » (appareil photo du téléphone, avec mise au point).
   // ------------------------------------------------------------------
-  let lecteur = null, rappelScan = null;
+  let flux = null, rappelScan = null, boucle = null, enCours = false, precedent = '';
   const elScan = document.getElementById('scanner');
+  const $s = (id) => document.getElementById(id);
+  const FORMATS = ['EAN13', 'EAN8', 'UPCA', 'UPCE'];
   function eanValide(t) {
     if (!/^\d{8}$|^\d{12,13}$/.test(t)) return false;
     const d = t.padStart(13, '0').split('').map(Number), s = d.slice(0, 12).reduce((a, x, i) => a + x * (i % 2 ? 3 : 1), 0);
     return t.length === 8 ? true : (10 - (s % 10)) % 10 === d[12];
   }
+  async function moteur() {
+    const Z = await chargerScript('vendor/zxing-wasm-reader.js', 'ZXingWASM');
+    if (!moteur.pret) {
+      Z.prepareZXingModule({ overrides: { locateFile: (p, prefix) => p.endsWith('.wasm') ? new URL('vendor/' + p, location.href).href : prefix + p }, fireImmediately: false });
+      moteur.pret = true;
+    }
+    return Z;
+  }
+  function etatScan(txt) { $s('scan-etat').textContent = txt || ''; }
+  // Lit une image (ImageData) ; renvoie un code valide ou ''.
+  // « binarizer » : façon de séparer barres noires et fond blanc. FixedThreshold lit bien les images floues,
+  // LocalAverage les éclairages inégaux, GlobalHistogram les images sombres.
+  const BINARISATIONS = ['LocalAverage', 'FixedThreshold', 'GlobalHistogram'];
+  async function lireImage(img, binarizer, approfondi) {
+    const Z = await moteur();
+    const res = await Z.readBarcodes(img, { formats: FORMATS, tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: !!approfondi, binarizer, maxNumberOfSymbols: 1 });
+    for (const r of res || []) {
+      if (!r.isValid) continue;
+      let t = String(r.text || '').replace(/\D/g, '');
+      if (r.format === 'UPCA' && t.length === 12) t = '0' + t;
+      if (eanValide(t)) return t;
+    }
+    return '';
+  }
+  // Lecture approfondie d'une image fixe : toutes les binarisations, puis l'image redressée de ±15° et ±25°
+  async function lireImageFixe(source, w, h) {
+    const ctx = toile.getContext('2d', { willReadFrequently: true });
+    for (const angle of [0, -15, 15, -25, 25]) {
+      const a = angle * Math.PI / 180, cw = Math.round(Math.abs(w * Math.cos(a)) + Math.abs(h * Math.sin(a))), ch = Math.round(Math.abs(w * Math.sin(a)) + Math.abs(h * Math.cos(a)));
+      toile.width = cw; toile.height = ch;
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+      ctx.save(); ctx.translate(cw / 2, ch / 2); ctx.rotate(a); ctx.drawImage(source, -w / 2, -h / 2, w, h); ctx.restore();
+      const img = ctx.getImageData(0, 0, cw, ch);
+      for (const b of BINARISATIONS) { const t = await lireImage(img, b, true); if (t) return t; }
+    }
+    return '';
+  }
+  // Copie une zone de la vidéo dans un canevas (zone = partie visible autour du cadre, ou image entière)
+  const toile = document.createElement('canvas');
+  function imageVideo(entiere) {
+    const v = $s('scan-video'), vw = v.videoWidth, vh = v.videoHeight;
+    if (!vw || !vh) return null;
+    let sx = 0, sy = 0, sw = vw, sh = vh;
+    if (!entiere) {
+      // bande horizontale centrée sur le cadre (60 % de la hauteur visible, toute la largeur)
+      sh = Math.round(vh * 0.6); sy = Math.round((vh - sh) / 2);
+    }
+    const max = entiere ? 1920 : 1280, k = Math.min(1, max / Math.max(sw, sh));
+    toile.width = Math.round(sw * k); toile.height = Math.round(sh * k);
+    const ctx = toile.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(v, sx, sy, sw, sh, 0, 0, toile.width, toile.height);
+    return ctx.getImageData(0, 0, toile.width, toile.height);
+  }
+  function trouve(t) {
+    if (!S.scanActif) return;
+    if (navigator.vibrate) navigator.vibrate(60);
+    terminerScan(t);
+  }
+  let tour = 0;
+  async function lireEnContinu() {
+    if (!S.scanActif || !flux) return;
+    if (!enCours) {
+      enCours = true;
+      try {
+        const img = imageVideo(tour % 4 === 3); // une fois sur quatre : image entière
+        const t = img ? await lireImage(img, BINARISATIONS[tour % 3], false) : '';
+        tour++;
+        if (t) {
+          // deux lectures identiques demandées pour éviter une erreur de lecture
+          if (t === precedent) { trouve(t); return; }
+          precedent = t;
+        }
+      } catch (e) { console.warn(e); }
+      enCours = false;
+    }
+    boucle = setTimeout(lireEnContinu, 120);
+  }
+  async function demarrerCamera() {
+    arreterCamera();
+    const v = $s('scan-video');
+    flux = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    v.srcObject = flux; await v.play().catch(() => {});
+    const piste = flux.getVideoTracks()[0];
+    const cap = (piste && piste.getCapabilities) ? piste.getCapabilities() : {};
+    // mise au point continue si le navigateur la propose
+    if (cap.focusMode && cap.focusMode.includes('continuous')) piste.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    $s('scan-lampe').hidden = !cap.torch;
+    precedent = ''; tour = 0; enCours = false;
+    etatScan('Recherche du code… Approche ou éloigne le livre si rien ne se passe.');
+    lireEnContinu();
+  }
+  function arreterCamera() {
+    clearTimeout(boucle); boucle = null;
+    if (flux) { flux.getTracks().forEach((t) => t.stop()); flux = null; }
+    const v = $s('scan-video'); if (v) v.srcObject = null;
+    S.lampe = false;
+  }
   async function ouvrirScanner(cb) {
     rappelScan = cb; S.scanActif = true;
-    elScan.hidden = false; document.getElementById('scan-erreur').textContent = ''; document.getElementById('scan-saisie').value = '';
+    elScan.hidden = false; $s('scan-erreur').textContent = ''; $s('scan-saisie').value = ''; etatScan('Ouverture de l’appareil photo…');
+    moteur().catch(() => {}); // chargement en parallèle
     try {
-      const Z = await chargerScript('vendor/zxing.min.js', 'ZXing');
-      const hints = new Map();
-      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
-      hints.set(Z.DecodeHintType.TRY_HARDER, true);
-      lecteur = new Z.BrowserMultiFormatReader(hints, 250);
-      let precedent = '';
-      await lecteur.decodeFromConstraints({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } }, 'scan-video', (res) => {
-        if (!res || !S.scanActif) return;
-        let t = res.getText();
-        if (res.getBarcodeFormat() === Z.BarcodeFormat.UPC_A && t.length === 12) t = '0' + t;
-        if (!eanValide(t) && t !== precedent) { precedent = t; return; } // relecture exigée si la clé de contrôle ne colle pas
-        if (navigator.vibrate) navigator.vibrate(60);
-        terminerScan(t);
-      });
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('indisponible');
+      await demarrerCamera();
     } catch (e) {
       console.warn(e);
-      document.getElementById('scan-erreur').textContent = /Permission|NotAllowed/i.test(e && (e.name + e.message)) ? "Accès à l'appareil photo refusé : autorise-le dans les réglages, ou saisis le code." : "Appareil photo indisponible : saisis le code à la main.";
+      etatScan('');
+      $s('scan-erreur').textContent = /Permission|NotAllowed/i.test(e && (e.name + e.message)) ? "Accès à l'appareil photo refusé : autorise-le dans les réglages, utilise « Photo » ou saisis le code." : "Vidéo indisponible : utilise « Photo » ou saisis le code à la main.";
     }
   }
   function fermerScanner() {
     S.scanActif = false; elScan.hidden = true;
-    if (lecteur) { try { lecteur.reset(); } catch (e) { /* rien */ } lecteur = null; }
+    arreterCamera();
   }
   function terminerScan(code) { const cb = rappelScan; fermerScanner(); if (cb) cb(code); }
-  document.getElementById('scan-fermer').onclick = fermerScanner;
-  document.getElementById('scan-manuel').onsubmit = (e) => {
+  $s('scan-fermer').onclick = fermerScanner;
+  // Capturer : lecture approfondie de l'image vidéo en cours, en pleine résolution
+  $s('scan-capturer').onclick = async () => {
+    const b = $s('scan-capturer'); if (b.disabled) return; b.disabled = true; $s('scan-erreur').textContent = '';
+    etatScan('Analyse de l’image…');
+    try {
+      const v = $s('scan-video'), k = Math.min(1, 1920 / Math.max(v.videoWidth || 1, v.videoHeight || 1));
+      const t = v.videoWidth ? await lireImageFixe(v, Math.round(v.videoWidth * k), Math.round(v.videoHeight * k)) : '';
+      if (t) trouve(t);
+      else { $s('scan-erreur').textContent = 'Code non lu sur cette image. Essaie « Photo » (mise au point plus nette) ou saisis le code.'; etatScan('Recherche du code…'); }
+    } catch (e) { console.warn(e); $s('scan-erreur').textContent = 'Lecture impossible : saisis le code à la main.'; }
+    b.disabled = false;
+  };
+  // Photo : appareil photo du téléphone (autofocus, pleine définition), puis lecture de l'image
+  $s('scan-photo').onclick = () => { arreterCamera(); etatScan(''); $s('scan-fichier').value = ''; $s('scan-fichier').click(); };
+  $s('scan-fichier').onchange = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) { if (S.scanActif) demarrerCamera().catch(() => {}); return; }
+    etatScan('Analyse de la photo…'); $s('scan-erreur').textContent = '';
+    try {
+      const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(f));
+      const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+      const t = await lireImageFixe(bmp, Math.round(bmp.width * k), Math.round(bmp.height * k));
+      if (t) { trouve(t); return; }
+      $s('scan-erreur').textContent = 'Code non lu sur la photo. Reprends-la plus près, bien à plat, ou saisis le code.';
+    } catch (err) { console.warn(err); $s('scan-erreur').textContent = 'Photo illisible : saisis le code à la main.'; }
+    etatScan('');
+    if (S.scanActif) demarrerCamera().catch(() => {});
+  };
+  // Lampe (si le téléphone la propose au navigateur)
+  $s('scan-lampe').onclick = () => {
+    const piste = flux && flux.getVideoTracks()[0]; if (!piste) return;
+    S.lampe = !S.lampe; piste.applyConstraints({ advanced: [{ torch: S.lampe }] }).catch(() => {});
+  };
+  $s('scan-manuel').onsubmit = (e) => {
     e.preventDefault();
-    const t = document.getElementById('scan-saisie').value.replace(/[^0-9Xx]/g, '').toUpperCase();
-    if (t.length < 8) { document.getElementById('scan-erreur').textContent = 'Code trop court (8 caractères au moins).'; return; }
+    const t = $s('scan-saisie').value.replace(/[^0-9Xx]/g, '').toUpperCase();
+    if (t.length < 8) { $s('scan-erreur').textContent = 'Code trop court (8 caractères au moins).'; return; }
     terminerScan(t);
   };
 

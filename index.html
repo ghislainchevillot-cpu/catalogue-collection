@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <div id="app" class="app">
@@ -28,7 +28,16 @@
     <span>Vise le code-barres</span>
     <button type="button" id="scan-fermer" class="btn-texte">Fermer</button>
   </div>
-  <div class="scanner-video"><video id="scan-video" playsinline muted></video><div class="scanner-cadre"></div></div>
+  <div class="scanner-video"><video id="scan-video" playsinline muted autoplay></video><div class="scanner-cadre"></div></div>
+  <div class="scanner-actions">
+    <p id="scan-etat" class="scanner-etat" aria-live="polite"></p>
+    <div class="ligne">
+      <button type="button" id="scan-capturer" class="btn">Capturer</button>
+      <button type="button" id="scan-photo" class="btn second">Photo</button>
+      <button type="button" id="scan-lampe" class="btn second" hidden>Lampe</button>
+    </div>
+    <input type="file" id="scan-fichier" accept="image/*" capture="environment" hidden>
+  </div>
   <form id="scan-manuel" class="scanner-bas">
     <label for="scan-saisie">Ou saisis le code à la main</label>
     <div class="ligne">
@@ -39,7 +48,7 @@
   </form>
 </div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="config.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
